@@ -1,0 +1,18 @@
+[package]
+name = "wallexpress-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wallexpress"
+path = "src/main.rs"
+
+[dependencies]
+wallexpress-core = { path = "../core" }
+wallexpress-setter = { path = "../setter" }
+wallexpress-providers = { path = "../providers" }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+zbus = { workspace = true }

@@ -1,0 +1,15 @@
+[Unit]
+Description=WallExpress wallpaper daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.cargo/bin/wallexpressd
+Restart=on-failure
+RestartSec=3
+# 78 = invalid config.toml. Restarting can't fix that, so don't loop; fix the file and
+# run `systemctl --user restart wallexpressd`.
+RestartPreventExitStatus=78
+
+[Install]
+WantedBy=graphical-session.target

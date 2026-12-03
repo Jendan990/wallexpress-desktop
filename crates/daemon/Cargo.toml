@@ -1,0 +1,18 @@
+[package]
+name = "wallexpress-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wallexpressd"
+path = "src/main.rs"
+
+[dependencies]
+wallexpress-core = { path = "../core" }
+wallexpress-setter = { path = "../setter" }
+anyhow = { workspace = true }
+rand = { workspace = true }
+tokio = { workspace = true }
+zbus = { workspace = true }
+chrono = { workspace = true }
