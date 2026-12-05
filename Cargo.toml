@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/setter", "crates/daemon", "crates/cli", "crates/providers"]
+members = ["crates/core", "crates/setter", "crates/providers", "crates/daemon", "crates/cli", "crates/gui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,7 +11,7 @@ license = "MIT"
 thiserror = "2"
 anyhow = "1"
 directories = "5"
-gio = "0.20"
+gio = "0.22"
 clap = { version = "4", features = ["derive"] }
 rand = "0.9"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "signal"] }

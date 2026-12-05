@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=WallExpress
+GenericName=Wallpaper Manager
+Comment=Wallpaper schedules, your own pictures, and wallpapers from the web
+Exec=@BINDIR@/wallexpress-gui
+Icon=org.wallexpress.WallExpress
+Terminal=false
+StartupNotify=true
+Categories=GNOME;GTK;Settings;DesktopSettings;
+Keywords=wallpaper;background;desktop;shuffle;slideshow;

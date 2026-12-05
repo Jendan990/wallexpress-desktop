@@ -95,6 +95,65 @@ pub fn existing(dir: &Path, provider: &str, id: &str) -> Option<PathBuf> {
         })
 }
 
+/// The URL checks every network fetch goes through: https only (unless the policy allows
+/// http, for tests), and the host must be on the allow-list.
+fn check_url(url: &str, hosts: &[String], allow_http: bool) -> Result<(), ProviderError> {
+    let uri: Uri = url
+        .parse()
+        .map_err(|_| ProviderError::Rejected(format!("bad URL '{url}'")))?;
+    match uri.scheme_str() {
+        Some("https") => {}
+        Some("http") if allow_http => {}
+        other => {
+            return Err(ProviderError::Rejected(format!(
+                "only https downloads are allowed (got {})",
+                other.unwrap_or("no scheme")
+            )))
+        }
+    }
+    let host = uri.host().unwrap_or_default();
+    if !hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+        return Err(ProviderError::Rejected(format!(
+            "unexpected image host '{host}'"
+        )));
+    }
+    Ok(())
+}
+
+/// Fetch a small preview image into memory. Same distrust as `download`: allow-listed host,
+/// no redirects, must be an image, and a hard size cap. The caller decodes it, so a hostile
+/// file can at worst fail to decode.
+pub(crate) fn thumbnail(photo: &Photo, policy: &DownloadPolicy) -> Result<Vec<u8>, ProviderError> {
+    let url = photo
+        .thumb_url
+        .as_deref()
+        .ok_or_else(|| ProviderError::Rejected("this wallpaper has no preview".to_string()))?;
+    check_url(url, &policy.thumb_hosts, policy.allow_http)?;
+
+    let mut response = download_agent().get(url).call()?;
+    check_status(photo.provider, url, response.status().as_u16())?;
+
+    let mime = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if extension_for(&mime).is_none() {
+        return Err(ProviderError::Rejected(format!(
+            "not an image (content type '{mime}')"
+        )));
+    }
+
+    response
+        .body_mut()
+        .with_config()
+        .limit(policy.max_thumb_bytes)
+        .read_to_vec()
+        .map_err(|e| ProviderError::Rejected(format!("preview failed or too large: {e}")))
+}
+
 /// Download `photo` into `dir` as `<provider>-<id>.<ext>` and return the path.
 ///
 /// Everything that came from the network is treated as untrusted:
@@ -113,26 +172,7 @@ pub(crate) fn download(
         )));
     }
 
-    let uri: Uri = photo
-        .download_url
-        .parse()
-        .map_err(|_| ProviderError::Rejected(format!("bad URL '{}'", photo.download_url)))?;
-    match uri.scheme_str() {
-        Some("https") => {}
-        Some("http") if policy.allow_http => {}
-        other => {
-            return Err(ProviderError::Rejected(format!(
-                "only https downloads are allowed (got {})",
-                other.unwrap_or("no scheme")
-            )))
-        }
-    }
-    let host = uri.host().unwrap_or_default();
-    if !policy.hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
-        return Err(ProviderError::Rejected(format!(
-            "unexpected image host '{host}'"
-        )));
-    }
+    check_url(&photo.download_url, &policy.hosts, policy.allow_http)?;
 
     fs::create_dir_all(dir)?;
 

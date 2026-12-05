@@ -74,4 +74,10 @@ pub trait WallpaperSetter: Send + Sync {
 
     /// Set `image` as the desktop wallpaper.
     fn set(&self, image: &Path, fit: FitMode) -> Result<()>;
+
+    /// The picture the desktop is showing right now, whoever set it (for display only).
+    /// `None` when it can't be told, or isn't a plain image file.
+    fn current(&self) -> Option<PathBuf> {
+        None
+    }
 }

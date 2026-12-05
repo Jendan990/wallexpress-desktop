@@ -13,6 +13,8 @@ pub struct Photo {
     pub page_url: String,
     /// The full-resolution image file.
     pub download_url: String,
+    /// A small preview image (a few KB), for browsing. Fetch it with `Provider::thumbnail`.
+    pub thumb_url: Option<String>,
     pub width: u32,
     pub height: u32,
     pub file_size: Option<u64>,
@@ -105,18 +107,24 @@ pub struct SearchPage {
 pub struct DownloadPolicy {
     /// Hosts the image files may come from (the host in `Photo::download_url`).
     pub hosts: Vec<String>,
+    /// Hosts the preview images may come from (the host in `Photo::thumb_url`).
+    pub thumb_hosts: Vec<String>,
     /// Accept plain `http://` URLs. Only for tests and local mirrors.
     pub allow_http: bool,
     /// Refuse files bigger than this.
     pub max_bytes: u64,
+    /// Refuse previews bigger than this.
+    pub max_thumb_bytes: u64,
 }
 
 impl Default for DownloadPolicy {
     fn default() -> Self {
         Self {
             hosts: Vec::new(),
+            thumb_hosts: Vec::new(),
             allow_http: false,
             max_bytes: 64 * 1024 * 1024,
+            max_thumb_bytes: 2 * 1024 * 1024,
         }
     }
 }

@@ -71,6 +71,13 @@ pub fn save(image: &Path, meta: &ImageMeta) -> io::Result<()> {
     save_in(&meta_dir()?, image, meta)
 }
 
+/// Forget an image's source info (used when the image is deleted). Best effort.
+pub fn remove(image: &Path) {
+    if let Some(path) = meta_dir().ok().and_then(|d| sidecar_path(&d, image)) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// `None` when the image has no sidecar (your own images never do) or it can't be read.
 pub fn load(image: &Path) -> Option<ImageMeta> {
     load_from(&meta_dir().ok()?, image)

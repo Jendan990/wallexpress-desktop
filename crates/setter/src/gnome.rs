@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gio::glib;
 use gio::prelude::*;
@@ -78,4 +78,38 @@ impl WallpaperSetter for GnomeSetter {
         gio::Settings::sync();
         Ok(())
     }
+
+    fn current(&self) -> Option<PathBuf> {
+        let settings = gio::Settings::new(SCHEMA);
+        let keys = settings.settings_schema()?;
+
+        // GNOME shows the "-dark" picture when the dark style is on.
+        let dark = dark_style_on();
+        let order: [&str; 2] = if dark {
+            ["picture-uri-dark", "picture-uri"]
+        } else {
+            ["picture-uri", "picture-uri-dark"]
+        };
+
+        order
+            .into_iter()
+            .filter(|key| keys.has_key(key))
+            .map(|key| settings.string(key).to_string())
+            .filter(|uri| !uri.is_empty())
+            .find_map(|uri| {
+                let path = gio::File::for_uri(&uri).path()?;
+                // Slideshow definitions (.xml) can't be shown as a picture.
+                (path.is_file() && path.extension().is_none_or(|e| e != "xml")).then_some(path)
+            })
+    }
+}
+
+fn dark_style_on() -> bool {
+    const INTERFACE: &str = "org.gnome.desktop.interface";
+    let Some(schema) = gio::SettingsSchemaSource::default().and_then(|s| s.lookup(INTERFACE, true))
+    else {
+        return false;
+    };
+    schema.has_key("color-scheme")
+        && gio::Settings::new(INTERFACE).string("color-scheme") == "prefer-dark"
 }

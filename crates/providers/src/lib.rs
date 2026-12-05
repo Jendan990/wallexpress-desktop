@@ -30,10 +30,41 @@ pub trait Provider: Send + Sync {
 
     fn download_policy(&self) -> DownloadPolicy;
 
+    /// The preview image's bytes (JPEG/PNG/WebP), checked like a download but much smaller.
+    fn thumbnail(&self, photo: &Photo) -> Result<Vec<u8>, ProviderError> {
+        http::thumbnail(photo, &self.download_policy())
+    }
+
     /// Download into `dir` as `<provider>-<id>.<ext>`. Shared and strict; rarely overridden.
     fn download(&self, photo: &Photo, dir: &Path) -> Result<PathBuf, ProviderError> {
         http::download(photo, &self.download_policy(), dir)
     }
+}
+
+/// Download one photo into the library unless it is already there, and write its source
+/// info (provider, page, author) next to it. Returns the path and whether it was new.
+/// Shared by the CLI and the app. The source info is best-effort: a failure to write it
+/// does not fail the download.
+pub fn save_photo(
+    provider: &dyn Provider,
+    photo: &Photo,
+) -> Result<(PathBuf, bool), ProviderError> {
+    use wallexpress_core::{library, meta};
+
+    let dir = library::library_dir()?;
+    if let Some(path) = existing_download(&dir, photo.provider, &photo.id) {
+        return Ok((path, false));
+    }
+    let path = provider.download(photo, &dir)?;
+    let source = meta::ImageMeta::new(
+        photo.provider,
+        &photo.id,
+        &photo.page_url,
+        photo.author.clone(),
+        photo.author_url.clone(),
+    );
+    let _ = meta::save(&path, &source);
+    Ok((path, true))
 }
 
 /// Every available source.

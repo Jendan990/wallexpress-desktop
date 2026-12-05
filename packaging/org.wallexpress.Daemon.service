@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.wallexpress.Daemon
+Exec=@BINDIR@/wallexpressd
+SystemdService=wallexpressd.service

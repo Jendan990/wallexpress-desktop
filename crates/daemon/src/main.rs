@@ -67,6 +67,13 @@ async fn run() -> Result<()> {
         })?;
     eprintln!("listening on the session bus as {BUS_NAME}");
 
+    // Announce changes to clients (PropertiesChanged) as the engine's state moves.
+    let iface_ref = _conn
+        .object_server()
+        .interface::<_, DaemonService>(OBJECT_PATH)
+        .await?;
+    tokio::spawn(service::announce_changes(Arc::clone(&engine), iface_ref));
+
     // systemd stops services with SIGTERM; Ctrl-C is SIGINT.
     let mut sigterm = signal(SignalKind::terminate())?;
     tokio::select! {

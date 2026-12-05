@@ -6,11 +6,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use wallexpress_core::config::{days_to_string, parse_days, parse_hhmm, Rule};
+use tokio::sync::broadcast::error::RecvError;
+use wallexpress_core::config::{parse_days, parse_hhmm, Rule};
 use wallexpress_core::setter::FitMode;
+use zbus::object_server::InterfaceRef;
 use zbus::{fdo, interface};
 
-use crate::engine::Engine;
+use crate::engine::{Engine, RuleRow};
 
 pub struct DaemonService {
     pub engine: Arc<Engine>,
@@ -23,9 +25,6 @@ fn fail(e: anyhow::Error) -> fdo::Error {
 fn bad_arg(message: String) -> fdo::Error {
     fdo::Error::Failed(message)
 }
-
-/// (name, from "HH:MM", to "HH:MM", days, every seconds (0 = none), pause)
-type RuleRow = (String, String, String, String, u32, bool);
 
 // Method names become PascalCase on the bus: next() -> Next, set_image() -> SetImage, ...
 #[interface(name = "org.wallexpress.Daemon1")]
@@ -86,22 +85,18 @@ impl DaemonService {
         self.engine.remove_schedule(&name).map_err(fail)
     }
 
-    /// Rules in priority order (the first match wins).
+    /// Rules in priority order (the first match wins). Same data as the `Schedules` property.
     fn list_schedules(&self) -> Vec<RuleRow> {
+        self.engine.snapshot().schedules
+    }
+
+    /// The picture the desktop shows right now (whoever set it), or "" if unknown. Unlike
+    /// `Current`, this includes wallpapers WallExpress never set.
+    fn system_wallpaper(&self) -> String {
         self.engine
-            .schedules()
-            .into_iter()
-            .map(|r| {
-                (
-                    r.name,
-                    r.from.format("%H:%M").to_string(),
-                    r.to.format("%H:%M").to_string(),
-                    days_to_string(&r.days),
-                    r.every.unwrap_or(0),
-                    r.pause,
-                )
-            })
-            .collect()
+            .system_wallpaper()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
     }
 
     /// Tell the daemon the library changed (the CLI calls this after `add`, `fetch`, `get`).
@@ -147,5 +142,56 @@ impl DaemonService {
     #[zbus(property)]
     fn fit_mode(&self) -> String {
         self.engine.snapshot().fit
+    }
+
+    /// Schedule rules in priority order: (name, from, to, days, every seconds or 0, pause).
+    #[zbus(property)]
+    fn schedules(&self) -> Vec<RuleRow> {
+        self.engine.snapshot().schedules
+    }
+}
+
+/// Watch the engine and send a `PropertiesChanged` signal for each property whose value
+/// actually changed. This is what lets a UI stay up to date without polling.
+pub async fn announce_changes(engine: Arc<Engine>, iface_ref: InterfaceRef<DaemonService>) {
+    let mut events = engine.subscribe();
+    let mut last = engine.snapshot();
+
+    loop {
+        match events.recv().await {
+            Ok(()) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => break,
+        }
+
+        let now = engine.snapshot();
+        if now == last {
+            continue; // e.g. the 60 second clock re-check: nothing for clients to see
+        }
+
+        let iface = iface_ref.get().await;
+        let ctx = iface_ref.signal_emitter();
+        // A failed emit only means the bus is going away; nothing useful to do about it.
+        if now.paused != last.paused {
+            let _ = iface.paused_changed(ctx).await;
+        }
+        if now.base_interval != last.base_interval {
+            let _ = iface.base_interval_changed(ctx).await;
+        }
+        if now.effective_interval != last.effective_interval {
+            let _ = iface.effective_interval_changed(ctx).await;
+        }
+        if now.active_rule != last.active_rule {
+            let _ = iface.active_rule_changed(ctx).await;
+        }
+        if now.current != last.current {
+            let _ = iface.current_changed(ctx).await;
+        }
+        if now.fit != last.fit {
+            let _ = iface.fit_mode_changed(ctx).await;
+        }
+        if now.schedules != last.schedules {
+            let _ = iface.schedules_changed(ctx).await;
+        }
+        last = now;
     }
 }

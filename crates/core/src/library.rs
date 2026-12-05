@@ -37,9 +37,19 @@ pub fn list_images() -> io::Result<Vec<PathBuf>> {
     Ok(images)
 }
 
+fn same_content(a: &Path, b: &Path) -> bool {
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(x), Ok(y)) if x.len() == y.len() => {
+            matches!((fs::read(a), fs::read(b)), (Ok(p), Ok(q)) if p == q)
+        }
+        _ => false,
+    }
+}
+
 /// Copy `src` into the library so the wallpaper keeps working if the original
 /// is moved or deleted. Returns the path inside the library. If `src` is already
-/// in the library it is returned unchanged; name collisions get a `-N` suffix.
+/// in the library, or an identical copy is, that path is returned; other name collisions
+/// get a `-N` suffix.
 pub fn import_image(src: &Path) -> io::Result<PathBuf> {
     let src = src.canonicalize()?;
     let dir = library_dir()?.canonicalize()?;
@@ -59,10 +69,96 @@ pub fn import_image(src: &Path) -> io::Result<PathBuf> {
     let mut dest = dir.join(format!("{stem}{ext}"));
     let mut n = 1;
     while dest.exists() {
+        // The very same picture again: reuse the copy we already have.
+        if same_content(&src, &dest) {
+            return Ok(dest);
+        }
         dest = dir.join(format!("{stem}-{n}{ext}"));
         n += 1;
     }
 
     fs::copy(&src, &dest)?;
     Ok(dest)
+}
+
+/// Import files, and the images directly inside any folders, into the library. Returns how
+/// many images were added or already present, and how many entries were skipped because they
+/// are not supported images.
+pub fn import_paths(paths: &[PathBuf]) -> io::Result<(usize, usize)> {
+    let (mut added, mut skipped) = (0, 0);
+    for path in paths {
+        let files: Vec<PathBuf> = if path.is_dir() {
+            fs::read_dir(path)?
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.path())
+                .filter(|p| p.is_file())
+                .collect()
+        } else {
+            vec![path.clone()]
+        };
+        for file in files {
+            if !is_supported_image(&file) {
+                skipped += 1;
+                continue;
+            }
+            import_image(&file)?;
+            added += 1;
+        }
+    }
+    Ok((added, skipped))
+}
+
+/// Delete an image from the library, together with its source info. Refuses anything that
+/// is not inside the library folder.
+pub fn remove_image(path: &Path) -> io::Result<()> {
+    let path = path.canonicalize()?;
+    let dir = library_dir()?.canonicalize()?;
+    if !path.starts_with(&dir) || path == dir {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not an image in the library",
+        ));
+    }
+    fs::remove_file(&path)?;
+    crate::meta::remove(&path);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_dedupes_and_remove_stays_inside_the_library() {
+        let root = std::env::temp_dir().join(format!("wallexpress-lib-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        // Set before the library folder is first looked up in this process.
+        std::env::set_var("XDG_DATA_HOME", root.join("data"));
+
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.png"), b"AAAA").unwrap();
+        fs::write(src.join("notes.txt"), b"hi").unwrap();
+
+        let (added, skipped) = import_paths(std::slice::from_ref(&src)).unwrap();
+        assert_eq!((added, skipped), (1, 1));
+        // Same picture again: no "-1" copy.
+        import_paths(&[src.join("a.png")]).unwrap();
+        assert_eq!(list_images().unwrap().len(), 1);
+        // A different picture with the same name still gets its own copy.
+        let other = root.join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("a.png"), b"BBBB").unwrap();
+        import_paths(&[other.join("a.png")]).unwrap();
+        assert_eq!(list_images().unwrap().len(), 2);
+
+        // Remove works inside the library, and refuses outside it.
+        let inside = list_images().unwrap().remove(0);
+        remove_image(&inside).unwrap();
+        assert_eq!(list_images().unwrap().len(), 1);
+        assert!(remove_image(&src.join("a.png")).is_err());
+        assert!(src.join("a.png").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

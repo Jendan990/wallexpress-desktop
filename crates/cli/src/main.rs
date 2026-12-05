@@ -4,11 +4,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use wallexpress_core::config::{format_duration, parse_duration, Config};
-use wallexpress_core::meta::{self, ImageMeta};
+use wallexpress_core::meta;
 use wallexpress_core::{library, setter::FitMode};
 use wallexpress_providers::{
-    existing_download, parse_ratio, parse_resolution, Photo, Provider, ProviderError, SearchQuery,
-    Sort,
+    parse_ratio, parse_resolution, Provider, ProviderError, SearchQuery, Sort,
 };
 
 /// D-Bus client for the daemon. The literals must match the daemon's
@@ -433,32 +432,6 @@ fn search(filters: &Filters, page: u32) -> Result<()> {
     Ok(())
 }
 
-/// Download one photo into the library unless it's already there. Returns the path and
-/// whether it was newly downloaded.
-fn save_photo(provider: &dyn Provider, photo: &Photo) -> Result<(PathBuf, bool), ProviderError> {
-    let dir = library::library_dir()?;
-    if let Some(path) = existing_download(&dir, photo.provider, &photo.id) {
-        return Ok((path, false));
-    }
-
-    let path = provider.download(photo, &dir)?;
-
-    let source = ImageMeta::new(
-        photo.provider,
-        &photo.id,
-        &photo.page_url,
-        photo.author.clone(),
-        photo.author_url.clone(),
-    );
-    if let Err(e) = meta::save(&path, &source) {
-        eprintln!(
-            "warning: could not save the source info for {}: {e}",
-            file_name(&path)
-        );
-    }
-    Ok((path, true))
-}
-
 /// Don't page through results forever on a single `fetch`.
 const MAX_PAGES: u32 = 10;
 
@@ -476,7 +449,7 @@ fn fetch(filters: &Filters, count: u32, set_now: bool) -> Result<()> {
             if new.len() as u32 >= count {
                 break 'pages;
             }
-            match save_photo(provider.as_ref(), photo) {
+            match wallexpress_providers::save_photo(provider.as_ref(), photo) {
                 Ok((path, true)) => {
                     println!(
                         "+ {}  ({}x{}, {})",
@@ -527,7 +500,7 @@ fn fetch(filters: &Filters, count: u32, set_now: bool) -> Result<()> {
 fn get(id: &str, source: &str, set_now: bool) -> Result<()> {
     let provider = provider(source)?;
     let photo = provider.photo(id)?;
-    let (path, is_new) = save_photo(provider.as_ref(), &photo)?;
+    let (path, is_new) = wallexpress_providers::save_photo(provider.as_ref(), &photo)?;
 
     println!(
         "{} {}",

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use chrono::{Local, NaiveDateTime};
 use rand::seq::SliceRandom;
-use tokio::sync::Notify;
-use wallexpress_core::config::{Config, ConfigError, Plan, Rule};
+use tokio::sync::{broadcast, Notify};
+use wallexpress_core::config::{days_to_string, Config, ConfigError, Plan, Rule};
 use wallexpress_core::library;
 use wallexpress_core::setter::{FitMode, WallpaperSetter};
 
@@ -31,7 +31,24 @@ struct State {
     last_change: Instant,
 }
 
-/// A consistent copy of the state, for the D-Bus properties.
+/// One schedule rule as D-Bus sees it:
+/// (name, from "HH:MM", to "HH:MM", days, every seconds (0 = none), pause)
+pub type RuleRow = (String, String, String, String, u32, bool);
+
+fn rule_row(rule: &Rule) -> RuleRow {
+    (
+        rule.name.clone(),
+        rule.from.format("%H:%M").to_string(),
+        rule.to.format("%H:%M").to_string(),
+        days_to_string(&rule.days),
+        rule.every.unwrap_or(0),
+        rule.pause,
+    )
+}
+
+/// A consistent copy of the state, for the D-Bus properties. Two snapshots compare equal
+/// when nothing a client could see has changed, which is how we decide what to announce.
+#[derive(Clone, PartialEq)]
 pub struct Snapshot {
     pub paused: bool,
     pub base_interval: u32,
@@ -40,6 +57,8 @@ pub struct Snapshot {
     pub active_rule: String,
     pub current: String,
     pub fit: String,
+    /// Rules in priority order (the first match wins).
+    pub schedules: Vec<RuleRow>,
 }
 
 pub struct Engine {
@@ -47,6 +66,8 @@ pub struct Engine {
     state: Mutex<State>,
     /// Wakes the timer loop whenever something changed, so it recomputes its next wake-up.
     changed: Notify,
+    /// "Something may have changed": the D-Bus layer listens and announces what actually did.
+    events: broadcast::Sender<()>,
 }
 
 fn local_now() -> NaiveDateTime {
@@ -64,7 +85,22 @@ impl Engine {
                 last_change: Instant::now(),
             }),
             changed: Notify::new(),
+            events: broadcast::channel(16).0,
         }
+    }
+
+    /// Get told whenever the state *may* have changed (compare snapshots to find out).
+    pub fn subscribe(&self) -> broadcast::Receiver<()> {
+        self.events.subscribe()
+    }
+
+    fn announce(&self) {
+        let _ = self.events.send(()); // an error just means nobody is listening
+    }
+
+    /// What the desktop is showing right now, even if we didn't set it.
+    pub fn system_wallpaper(&self) -> Option<PathBuf> {
+        self.setter.current()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -84,6 +120,7 @@ impl Engine {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             fit: st.config.fit.to_string(),
+            schedules: st.config.schedules.iter().map(rule_row).collect(),
         }
     }
 
@@ -100,6 +137,7 @@ impl Engine {
         st.config = next;
         drop(st);
         self.changed.notify_one();
+        self.announce();
         Ok(out)
     }
 
@@ -149,16 +187,13 @@ impl Engine {
         self.update(|c| c.remove_rule(name))
     }
 
-    pub fn schedules(&self) -> Vec<Rule> {
-        self.state.lock().unwrap().config.schedules.clone()
-    }
-
     /// Re-read the config file (after a hand edit). An invalid file is refused and the
     /// running config stays as it is.
     pub fn reload(&self) -> Result<()> {
         let config = Config::load()?; // parses and validates
         self.state.lock().unwrap().config = config;
         self.changed.notify_one();
+        self.announce();
         Ok(())
     }
 
@@ -222,6 +257,7 @@ impl Engine {
             st.last_change = Instant::now();
         }
         self.changed.notify_one(); // restart the countdown from now
+        self.announce();
         Ok(path)
     }
 
@@ -286,6 +322,10 @@ impl Engine {
                 Err(e) => eprintln!("shuffle failed: {e:#}"),
             }
         }
+
+        // The clock moving on can change the effective interval or active rule by itself
+        // (a schedule boundary), so always let the D-Bus layer have a look.
+        self.announce();
     }
 }
 

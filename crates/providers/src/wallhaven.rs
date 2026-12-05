@@ -28,6 +28,7 @@ impl Wallhaven {
             agent: api_agent(),
             policy: DownloadPolicy {
                 hosts: vec!["w.wallhaven.cc".into(), "wallhaven.cc".into()],
+                thumb_hosts: vec!["th.wallhaven.cc".into()],
                 ..DownloadPolicy::default()
             },
         }
@@ -45,7 +46,8 @@ impl Wallhaven {
             base: base.trim_end_matches('/').to_string(),
             agent: api_agent(),
             policy: DownloadPolicy {
-                hosts: vec![host],
+                hosts: vec![host.clone()],
+                thumb_hosts: vec![host],
                 allow_http: true,
                 ..DownloadPolicy::default()
             },
@@ -99,9 +101,19 @@ struct Wall {
     file_size: u64,
     #[serde(default)]
     file_type: Option<String>,
+    #[serde(default)]
+    thumbs: Option<Thumbs>,
     /// Only present on the single-wallpaper endpoint.
     #[serde(default)]
     uploader: Option<Uploader>,
+}
+
+#[derive(Deserialize)]
+struct Thumbs {
+    #[serde(default)]
+    large: Option<String>,
+    #[serde(default)]
+    small: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +137,7 @@ impl Wall {
             id: self.id,
             page_url: self.url,
             download_url: self.path,
+            thumb_url: self.thumbs.and_then(|t| t.large.or(t.small)),
             width: self.dimension_x,
             height: self.dimension_y,
             file_size: (self.file_size > 0).then_some(self.file_size),
@@ -259,7 +272,8 @@ mod tests {
       "data": [
         {"id":"94x38z","url":"https://wallhaven.cc/w/94x38z","path":"https://w.wallhaven.cc/full/94/wallhaven-94x38z.jpg",
          "purity":"sfw","category":"general","dimension_x":3840,"dimension_y":2160,"resolution":"3840x2160",
-         "file_size":5242880,"file_type":"image/jpeg"},
+         "file_size":5242880,"file_type":"image/jpeg",
+         "thumbs":{"large":"https://th.wallhaven.cc/lg/94/94x38z.jpg","original":"x","small":"https://th.wallhaven.cc/small/94/94x38z.jpg"}},
         {"id":"abc123","url":"https://wallhaven.cc/w/abc123","path":"https://w.wallhaven.cc/full/ab/wallhaven-abc123.png",
          "purity":"sfw","category":"anime","dimension_x":1920,"dimension_y":1080,"file_size":0,"file_type":"image/png"},
         {"id":"bad999","url":"https://wallhaven.cc/w/bad999","path":"https://w.wallhaven.cc/full/ba/wallhaven-bad999.jpg",
@@ -328,6 +342,11 @@ mod tests {
             "https://w.wallhaven.cc/full/94/wallhaven-94x38z.jpg"
         );
         assert_eq!(page.photos[1].file_size, None); // 0 means unknown
+        assert_eq!(
+            first.thumb_url.as_deref(),
+            Some("https://th.wallhaven.cc/lg/94/94x38z.jpg")
+        );
+        assert_eq!(page.photos[1].thumb_url, None);
     }
 
     #[test]
@@ -433,6 +452,7 @@ mod tests {
             id: id.to_string(),
             page_url: "https://wallhaven.cc/w/x".into(),
             download_url: format!("{server_url}{path}"),
+            thumb_url: None,
             width: 1,
             height: 1,
             file_size: None,
@@ -542,5 +562,60 @@ mod tests {
             .unwrap_or_default();
         assert!(files.is_empty(), "no partial file may remain: {files:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- thumbnails --------------------------------------------------------------------
+
+    #[test]
+    fn thumbnail_is_fetched_checked_and_capped() {
+        let server = TestServer::start(|t| match t {
+            "/t/ok.jpg" => Reply::bytes(200, "image/jpeg", b"THUMB".to_vec()),
+            "/t/big.jpg" => Reply::bytes(200, "image/jpeg", vec![0u8; 5000]),
+            "/t/page.html" => Reply::bytes(200, "text/html", b"<html>".to_vec()),
+            _ => Reply::status(404),
+        });
+        let p = provider(&server);
+        let with = |path: &str| {
+            let mut photo = photo_at(&server.url, "abc123", "/x");
+            photo.thumb_url = Some(format!("{}{path}", server.url));
+            photo
+        };
+
+        assert_eq!(p.thumbnail(&with("/t/ok.jpg")).unwrap(), b"THUMB");
+        assert!(matches!(
+            p.thumbnail(&with("/t/page.html")),
+            Err(ProviderError::Rejected(_))
+        ));
+        assert!(matches!(
+            p.thumbnail(&with("/t/missing.jpg")),
+            Err(ProviderError::NotFound(_))
+        ));
+
+        let mut policy = p.download_policy();
+        policy.max_thumb_bytes = 1000;
+        assert!(matches!(
+            crate::http::thumbnail(&with("/t/big.jpg"), &policy),
+            Err(ProviderError::Rejected(_))
+        ));
+
+        // No preview URL: nothing is requested.
+        let before = server.requests().len();
+        let none = photo_at(&server.url, "abc123", "/x");
+        assert!(p.thumbnail(&none).is_err());
+        assert_eq!(server.requests().len(), before);
+
+        // The real configuration only takes previews from Wallhaven's thumbnail host.
+        let real = Wallhaven::new();
+        let mut evil = photo_at("https://evil.example", "abc123", "/x");
+        evil.thumb_url = Some("https://evil.example/t.jpg".into());
+        assert!(
+            matches!(real.thumbnail(&evil), Err(ProviderError::Rejected(m)) if m.contains("host"))
+        );
+        let mut full_host = photo_at("https://w.wallhaven.cc", "abc123", "/x");
+        full_host.thumb_url = Some("https://w.wallhaven.cc/full/x.jpg".into());
+        assert!(
+            real.thumbnail(&full_host).is_err(),
+            "full-size host is not a thumbnail host"
+        );
     }
 }

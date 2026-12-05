@@ -1,0 +1,15 @@
+[package]
+name = "wallexpress-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wallexpress-gui"
+path = "src/main.rs"
+
+[dependencies]
+wallexpress-core = { path = "../core" }
+wallexpress-providers = { path = "../providers" }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_10"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
